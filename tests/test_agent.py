@@ -187,8 +187,18 @@ def test_ask_falls_back_on_connection_error_and_model_limit():
 def test_invalid_tool_arguments_are_logged_and_returned(agent):
     out = json.loads(tool(agent, "plot_logs").call({"curves": ["GR"], "zone_curve": "GR", "zone_threshold": "high"}))
     assert out["error"].startswith("Tool call failed. Invalid arguments for function plot_logs")
-    assert agent.last_calls == [{"tool": "plot_logs", "output": out,
-                                 "input": {"curves": ["GR"], "zone_curve": "GR", "zone_threshold": "high"}}]
+    assert agent.last_calls == [{"tool": "plot_logs", "output": out, "input": {
+        "curves": ["GR"], "top": None, "base": None, "zone_curve": "GR", "zone_threshold": "high",
+        "zone_above": True, "zone_min_thickness": 0}}]
+
+
+def test_logged_input_includes_defaults(agent):
+    tool(agent, "flag_zones").call({"curve": "GR", "threshold": 150})
+    assert agent.last_calls[0]["input"] == {"curve": "GR", "threshold": 150, "above": True,
+                                            "min_thickness": 0, "top": None, "base": None}
+    tool(agent, "curve_stats").call({"curve": "GR", "bogus": 1})   # unknown argument: logged as sent
+    assert agent.last_calls[1]["input"] == {"curve": "GR", "bogus": 1}
+    assert agent.last_calls[1]["output"]["error"].startswith("Tool call failed.")
 
 
 def test_unexpected_tool_errors_are_logged(agent, monkeypatch):

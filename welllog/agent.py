@@ -12,6 +12,7 @@ rate-limited or unavailable. Set ``OPENROUTER_MODEL`` (comma-separated) to choos
 tool result, so a breach of the "no math in prose" rule is visible.
 """
 
+import inspect
 import json
 import math
 import os
@@ -179,34 +180,42 @@ class WellLogAgent:
         return out
 
     def _guard(self, tool):
-        """Make every failed call of ``tool`` show up in ``last_calls`` and reach the model as JSON.
+        """Log every call of ``tool`` in ``last_calls`` and return any failure to the model as JSON.
 
-        Covers arguments the SDK rejects before our function runs (wrong types) and unexpected
-        errors inside it; ``WellLogError`` is already handled inside each wrapper.
+        ``WellLogError`` (bad curve, bad interval) becomes ``{"error": message}``. Arguments the
+        SDK rejects (wrong types) and unexpected errors become ``{"error": "Tool call failed. ..."}``.
+        The logged input includes the defaults the model left out.
         """
         call = tool.call
+        signature = inspect.signature(tool.func)
 
         def guarded(input):
             try:
-                return call(input)
+                args = dict(signature.bind_partial(**input).arguments)
+                args = {name: args.get(name, p.default) for name, p in signature.parameters.items()}
+            except TypeError:  # not a dict, or unknown argument names: log what the model sent
+                args = dict(input) if isinstance(input, dict) else {"input": input}
+            try:
+                out = call(input)
+            except WellLogError as e:
+                out = _json({"error": str(e)})
             except Exception as e:  # noqa: BLE001 - any tool failure must be logged and reported
                 detail = f"{e}: {e.__cause__}" if e.__cause__ else f"{type(e).__name__}: {e}"
-                args = dict(input) if isinstance(input, dict) else {"input": input}
-                return self._log(tool.name, args, _json({"error": f"Tool call failed. {detail}"[:MAX_ERROR_CHARS]}))
+                out = _json({"error": f"Tool call failed. {detail}"[:MAX_ERROR_CHARS]})
+            return self._log(tool.name, args, out)
 
         tool.call = guarded
         return tool
 
     def _make_tools(self) -> list:
         df, curves = self.df, self.curves
-        log = self._log
 
         @beta_tool
         def list_curves() -> str:
             """List the well's curves with units and descriptions, plus the logged depth range,
             depth unit, sample step and each curve's valid-data extent. Call this first when you
             need to know which curve measures a property."""
-            return log("list_curves", {}, _json(tools.list_curves(df, curves)))
+            return _json(tools.list_curves(df, curves))
 
         @beta_tool
         def curve_stats(curve: str, top: float | None = None, base: float | None = None) -> str:
@@ -218,18 +227,14 @@ class WellLogAgent:
                 top: Shallowest depth of the interval, in the well's depth unit. Omit for the top of the log.
                 base: Deepest depth of the interval, in the well's depth unit. Omit for the bottom of the log.
             """
-            args = {"curve": curve, "top": top, "base": base}
-            try:
-                return log("curve_stats", args, _json(tools.curve_stats(df, curve, top, base)))
-            except WellLogError as e:
-                return log("curve_stats", args, _json({"error": str(e)}))
+            return _json(tools.curve_stats(df, curve, top, base))
 
         @beta_tool
         def flag_zones(curve: str, threshold: float, above: bool = True, min_thickness: float = 0,
                        top: float | None = None, base: float | None = None) -> str:
             """Find contiguous depth zones where a curve is above (or below) a threshold.
             Returns the number of zones, their total thickness, and each zone's top, base,
-            thickness and mean value (at most 50 zones listed).
+            thickness and mean value (long lists are capped; "truncated" says when).
 
             Args:
                 curve: Curve mnemonic, e.g. GR (case-insensitive).
@@ -239,13 +244,8 @@ class WellLogAgent:
                 top: Shallowest depth to search. Omit for the top of the log.
                 base: Deepest depth to search. Omit for the bottom of the log.
             """
-            args = {"curve": curve, "threshold": threshold, "above": above,
-                    "min_thickness": min_thickness, "top": top, "base": base}
-            try:
-                zones = tools.flag_zones(df, curve, threshold, above, min_thickness, top, base)
-            except WellLogError as e:
-                return log("flag_zones", args, _json({"error": str(e)}))
-            return log("flag_zones", args, _json({
+            zones = tools.flag_zones(df, curve, threshold, above, min_thickness, top, base)
+            return _json({
                 "curve": tools.resolve_curve(df, curve),
                 "threshold": threshold,
                 "above": above,
@@ -254,7 +254,7 @@ class WellLogAgent:
                 "total_thickness": sum(z["thickness"] for z in zones),
                 "zones": zones[:MAX_ZONES_RETURNED],
                 "truncated": len(zones) > MAX_ZONES_RETURNED,
-            }))
+            })
 
         @beta_tool
         def plot_logs(curves: list[str], top: float | None = None, base: float | None = None,
@@ -273,21 +273,14 @@ class WellLogAgent:
                 zone_above: True to shade values above the threshold, False for below.
                 zone_min_thickness: Drop zones thinner than this, in the well's depth unit.
             """
-            args = {"curves": curves, "top": top, "base": base, "zone_curve": zone_curve,
-                    "zone_threshold": zone_threshold, "zone_above": zone_above,
-                    "zone_min_thickness": zone_min_thickness}
-            try:
-                zones = None
-                if zone_curve is not None:
-                    if zone_threshold is None:
-                        raise WellLogError("zone_threshold is required when zone_curve is given.")
-                    zones = tools.flag_zones(df, zone_curve, zone_threshold, zone_above,
-                                             zone_min_thickness, top, base)
-                fig = tools.plot_logs(df, curves, top, base, zones)
-            except WellLogError as e:
-                return log("plot_logs", args, _json({"error": str(e)}))
-            self.figures.append(fig)
-            return log("plot_logs", args, "plot created")
+            zones = None
+            if zone_curve is not None:
+                if zone_threshold is None:
+                    raise WellLogError("zone_threshold is required when zone_curve is given.")
+                zones = tools.flag_zones(df, zone_curve, zone_threshold, zone_above,
+                                         zone_min_thickness, top, base)
+            self.figures.append(tools.plot_logs(df, curves, top, base, zones))
+            return "plot created"
 
         return [list_curves, curve_stats, flag_zones, plot_logs]
 

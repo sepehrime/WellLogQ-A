@@ -17,6 +17,7 @@ explains the result.
 | `welllog/agent.py` | `WellLogAgent`: an LLM with the tools above |
 | `notebooks/demo.ipynb` | End-to-end demo: load, direct tool calls, agent questions |
 | `data/sample.las` | Sample well (Busse #1-27, Cheyenne County, Kansas; depths in **feet**) |
+| `data/sample1.las` | Second sample well (Eubank #1, Pratt County, Kansas; feet), used by the tests |
 
 ## Setup
 

@@ -85,13 +85,13 @@ def valid_range(df: pd.DataFrame, curve: str) -> tuple[float, float] | None:
 def _interval(df: pd.DataFrame, top: float | None, base: float | None) -> tuple[float, float]:
     """Validate an interval against the logged range and return the (trimmed) interval."""
     lo, hi = float(df.index.min()), float(df.index.max())
-    unit = df.attrs.get("depth_unit") or ""
+    unit = df.attrs.get("depth_unit")
+    unit = f" {unit}" if unit else ""
     top = lo if top is None else float(top)
     base = hi if base is None else float(base)
     if base < lo or top > hi:
         raise WellLogError(
-            f"Interval {top:g}–{base:g} {unit} is outside the logged depth range "
-            f"{lo:g}–{hi:g} {unit}.".replace("  ", " ")
+            f"Interval {top:g}–{base:g}{unit} is outside the logged depth range {lo:g}–{hi:g}{unit}."
         )
     if top > base:
         raise WellLogError(f"Top ({top:g}) must be shallower than base ({base:g}).")
